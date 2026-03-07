@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+  <title>Robot Eyes</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body {
+      background: #080c14;
+      overflow: hidden;
+      width: 100vw; height: 100vh;
+      font-family: 'Courier New', monospace;
+    }
+
+    /* ── Expression buttons (debug — hide in production) ── */
+    .btn-panel {
+      position: fixed; bottom: 16px; left: 50%;
+      transform: translateX(-50%);
+      display: flex; gap: 8px; flex-wrap: wrap; justify-content: center;
+      z-index: 100;
+    }
+    .expr-btn {
+      background: rgba(255,255,255,0.05);
+      border: 1px solid rgba(255,255,255,0.1);
+      color: rgba(255,255,255,0.4);
+      padding: 6px 16px; border-radius: 20px; cursor: pointer;
+      font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase;
+      font-family: 'Courier New', monospace; transition: all 0.2s;
+    }
+    .expr-btn:hover  { border-color: rgba(0,200,255,0.4); color: rgba(0,200,255,0.6); }
+    .expr-btn.active { background: rgba(0,200,255,0.2); border-color: rgba(0,200,255,0.6); color: #00ccff; }
+
+    /* ── Mic button ── */
+    #mic-btn {
+      position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%);
+      width: 58px; height: 58px; border-radius: 50%;
+      border: 2px solid rgba(0,200,255,0.35);
+      background: rgba(0,20,35,0.85);
+      cursor: pointer; display: flex; align-items: center; justify-content: center;
+      z-index: 200;
+      transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
+      backdrop-filter: blur(8px);
+    }
+    #mic-btn:hover   { border-color: rgba(0,200,255,0.7); background: rgba(0,40,60,0.9); }
+    #mic-btn.listening {
+      border-color: #ff4466; background: rgba(40,0,15,0.9);
+      animation: pulse-ring 1.2s ease-out infinite;
+    }
+    #mic-btn.thinking {
+      border-color: rgba(255,180,0,0.7); background: rgba(30,20,0,0.9);
+      animation: spin-glow 1s linear infinite;
+    }
+    #mic-btn.speaking {
+      border-color: rgba(0,255,160,0.7); background: rgba(0,25,15,0.9);
+      animation: speak-pulse 0.6s ease-in-out infinite alternate;
+    }
+    #mic-btn svg { pointer-events: none; }
+
+    @keyframes pulse-ring {
+      0%   { box-shadow: 0 0 0 0   rgba(255,50,80,0.55); }
+      70%  { box-shadow: 0 0 0 18px rgba(255,50,80,0); }
+      100% { box-shadow: 0 0 0 0   rgba(255,50,80,0); }
+    }
+    @keyframes spin-glow {
+      from { filter: hue-rotate(0deg); }
+      to   { filter: hue-rotate(360deg); }
+    }
+    @keyframes speak-pulse {
+      from { box-shadow: 0 0 6px  rgba(0,255,160,0.3); }
+      to   { box-shadow: 0 0 22px rgba(0,255,160,0.65); }
+    }
+
+    /* ── Status bar ── */
+    #status-bar {
+      position: fixed; bottom: 155px; left: 50%; transform: translateX(-50%);
+      color: rgba(180,220,255,0.45); font-size: 10px;
+      letter-spacing: 0.22em; text-transform: uppercase;
+      pointer-events: none; white-space: nowrap; transition: opacity 0.5s;
+    }
+    #status-bar.hidden { opacity: 0; }
+
+    /* ── Transcript / reply bubble ── */
+    #transcript-box {
+      position: fixed; bottom: 168px; left: 50%; transform: translateX(-50%);
+      max-width: 400px; width: 88vw;
+      background: rgba(0,12,22,0.82);
+      border: 1px solid rgba(0,200,255,0.15); border-radius: 12px;
+      padding: 10px 16px;
+      color: rgba(190,220,255,0.72); font-size: 12px;
+      line-height: 1.55; letter-spacing: 0.03em;
+      backdrop-filter: blur(10px); display: none; text-align: center;
+    }
+
+    /* ── Connection error banner ── */
+    #conn-error {
+      position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+      background: rgba(40,0,10,0.92);
+      border: 1px solid rgba(255,60,80,0.4); border-radius: 10px;
+      padding: 10px 20px; color: rgba(255,120,130,0.9);
+      font-size: 11px; letter-spacing: 0.1em;
+      display: none; text-align: center; z-index: 500;
+      backdrop-filter: blur(8px);
+    }
+  </style>
+</head>
+<body>
+
+<!-- ══ SVG Eye Canvas ══════════════════════════════════════════════════════ -->
+<svg id="eyes-svg" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <filter id="eye-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="10" result="blur"/>
+      <feColorMatrix in="blur" type="matrix"
+        values="0 0 0 0 0  0 0.7 1 0 0  0 0.9 1 0 0  0 0 0 0.35 0" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/><feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <radialGradient id="glow-l" cx="50%" cy="50%" r="50%">
+      <stop offset="0%"   stop-color="rgba(0,180,255,0.08)"/>
+      <stop offset="100%" stop-color="transparent"/>
+    </radialGradient>
+    <radialGradient id="glow-r" cx="50%" cy="50%" r="50%">
+      <stop offset="0%"   stop-color="rgba(0,180,255,0.08)"/>
+      <stop offset="100%" stop-color="transparent"/>
+    </radialGradient>
+  </defs>
+
+  <ellipse id="amb-l" fill="url(#glow-l)"/>
+  <ellipse id="amb-r" fill="url(#glow-r)"/>
+
+  <g id="eyes-group" filter="url(#eye-glow)">
+    <!-- LEFT EYE -->
+    <g id="left-eye-group">
+      <circle id="l-sclera"    fill="#0d1117"/>
+      <circle id="l-iris"      fill="#00ccff"/>
+      <circle id="l-iris-inner"fill="#0088bb" opacity="0.6"/>
+      <circle id="l-pupil"     fill="#050810"/>
+      <circle id="l-highlight1"fill="rgba(255,255,255,0.9)"/>
+      <circle id="l-highlight2"fill="rgba(255,255,255,0.5)"/>
+      <rect   id="l-lid-top"   fill="#080c14"/>
+      <rect   id="l-lid-bot"   fill="#080c14"/>
+      <rect   id="l-lid-happy-bot" fill="#080c14" height="0"/>
+      <circle id="l-border"    fill="none" stroke="rgba(0,212,255,0.3)" stroke-width="2"/>
+    </g>
+    <rect id="l-brow" fill="#c8e0ff" rx="5"/>
+
+    <!-- RIGHT EYE -->
+    <g id="right-eye-group">
+      <circle id="r-sclera"    fill="#0d1117"/>
+      <circle id="r-iris"      fill="#00ccff"/>
+      <circle id="r-iris-inner"fill="#0088bb" opacity="0.6"/>
+      <circle id="r-pupil"     fill="#050810"/>
+      <circle id="r-highlight1"fill="rgba(255,255,255,0.9)"/>
+      <circle id="r-highlight2"fill="rgba(255,255,255,0.5)"/>
+      <rect   id="r-lid-top"   fill="#080c14"/>
+      <rect   id="r-lid-bot"   fill="#080c14"/>
+      <rect   id="r-lid-happy-bot" fill="#080c14" height="0"/>
+      <circle id="r-border"    fill="none" stroke="rgba(0,212,255,0.3)" stroke-width="2"/>
+    </g>
+    <rect id="r-brow" fill="#c8e0ff" rx="5"/>
+
+    <circle id="nose-dot" fill="rgba(0,200,255,0.18)"/>
+  </g>
+</svg>
+
+<!-- ══ UI Chrome ══════════════════════════════════════════════════════════ -->
+<div id="conn-error"></div>
+<div id="transcript-box"></div>
+<div id="status-bar" class="hidden">tap mic to speak</div>
+
+<button id="mic-btn" title="Tap to speak">
+  <svg id="mic-icon" width="22" height="22" viewBox="0 0 24 24"
+       fill="none" stroke="rgba(0,200,255,0.85)" stroke-width="2"
+       stroke-linecap="round" stroke-linejoin="round">
+    <rect x="9" y="2" width="6" height="12" rx="3"/>
+    <path d="M5 10a7 7 0 0 0 14 0"/>
+    <line x1="12" y1="19" x2="12" y2="22"/>
+    <line x1="8"  y1="22" x2="16" y2="22"/>
+  </svg>
+</button>
+
+<div class="btn-panel" id="btn-panel"></div>
+
+<!-- ══ Script ════════════════════════════════════════════════════════════ -->
+<script>
+'use strict';
+
+// ════════════════════════════════════════════════════════════════════════
+//  CONFIG
+//  The backend URL — change this if the Pi has a different IP/port
+// ════════════════════════════════════════════════════════════════════════
+const BACKEND = 'http://localhost:8000';   // when running on the Pi itself
+// const BACKEND = 'http://192.168.1.42:8000';  // ← replace with Pi's LAN IP
+//                                               //   when accessing from another device
+
+
+// ════════════════════════════════════════════════════════════════════════
+//  EXPRESSION DEFINITIONS
+// ════════════════════════════════════════════════════════════════════════
+const expressions = {
+  idle: {
+    l:{top:0.08,bot:0.05,pupilScale:1,   browAngle:0,  browY:-1,   browScale:1  },
+    r:{top:0.08,bot:0.05,pupilScale:1,   browAngle:0,  browY:-1,   browScale:1  },
+    blink:5000, dur:400,
+  },
+  happy: {
+    l:{top:0.02,bot:0.52,pupilScale:1.18,browAngle:7,  browY:-1.22,browScale:1.08},
+    r:{top:0.02,bot:0.52,pupilScale:1.18,browAngle:-7, browY:-1.22,browScale:1.08},
+    blink:3800, dur:280,
+  },
+  sad: {
+    l:{top:0.28,bot:0,   pupilScale:0.9, browAngle:-12,browY:-0.8, browScale:0.9 },
+    r:{top:0.28,bot:0,   pupilScale:0.9, browAngle:12, browY:-0.8, browScale:0.9 },
+    blink:7000, dur:600,
+  },
+  angry: {
+    l:{top:0.38,bot:0,   pupilScale:0.82,browAngle:14, browY:-0.7, browScale:1.1 },
+    r:{top:0.38,bot:0,   pupilScale:0.82,browAngle:-14,browY:-0.7, browScale:1.1 },
+    blink:8000, dur:200,
+  },
+  surprised: {
+    l:{top:0,   bot:0,   pupilScale:1.3, browAngle:0,  browY:-1.38,browScale:1.1 },
+    r:{top:0,   bot:0,   pupilScale:1.3, browAngle:0,  browY:-1.38,browScale:1.1 },
+    blink:3000, dur:150,
+  },
+  sleepy: {
+    l:{top:0.55,bot:0.08,pupilScale:0.85,browAngle:0,  browY:-0.85,browScale:0.85},
+    r:{top:0.55,bot:0.08,pupilScale:0.85,browAngle:0,  browY:-0.85,browScale:0.85},
+    blink:3000, dur:800,
+  },
+  curious: {
+    l:{top:0.05,bot:0,   pupilScale:1.1, browAngle:-5, browY:-1.22,browScale:1   },
+    r:{top:0.15,bot:0,   pupilScale:1.1, browAngle:8,  browY:-1,   browScale:1   },
+    blink:4500, dur:350,
+  },
+  embarrassed: {
+    l:{top:0.20,bot:0.18,pupilScale:0.88,browAngle:-10,browY:-0.85,browScale:0.88},
+    r:{top:0.20,bot:0.18,pupilScale:0.88,browAngle:10, browY:-0.85,browScale:0.88},
+    blink:3200, dur:480, gazeX:-0.12, gazeY:0.10,
+  },
+  excited: {
+    l:{top:0.0, bot:0.0, pupilScale:1.45,browAngle:5,  browY:-1.50,browScale:1.15},
+    r:{top:0.0, bot:0.0, pupilScale:1.45,browAngle:-5, browY:-1.50,browScale:1.15},
+    blink:2200, dur:160,
+  },
+  confused: {
+    l:{top:0.28,bot:0,   pupilScale:0.95,browAngle:18, browY:-0.72,browScale:1.05},
+    r:{top:0.04,bot:0,   pupilScale:0.95,browAngle:-3, browY:-1.35,browScale:1.05},
+    blink:4800, dur:380, gazeX:0.08, gazeY:-0.05,
+  },
+  love: {
+    l:{top:0.02,bot:0.50,pupilScale:1.20,browAngle:7,  browY:-1.25,browScale:1.1 },
+    r:{top:0.02,bot:0.50,pupilScale:1.20,browAngle:-7, browY:-1.25,browScale:1.1 },
+    blink:3500, dur:300,
+  },
+  exhausted: {
+    l:{top:0.62,bot:0.05,pupilScale:0.80,browAngle:0,  browY:-0.80,browScale:0.78},
+    r:{top:0.62,bot:0.05,pupilScale:0.80,browAngle:0,  browY:-0.80,browScale:0.78},
+    blink:2500, dur:1100, gazeX:0, gazeY:0.18,
+  },
+  dead: {
+    l:{top:0.92,bot:0.05,pupilScale:0.3, browAngle:0,  browY:-0.90,browScale:0.75},
+    r:{top:0.92,bot:0.05,pupilScale:0.3, browAngle:0,  browY:-0.90,browScale:0.75},
+    blink:0, dur:350,
+  },
+};
+
+// ════════════════════════════════════════════════════════════════════════
+//  STATE
+// ════════════════════════════════════════════════════════════════════════
+let currentExpr   = 'idle';
+let blinkTimer    = null;
+let wanderTimer   = null;
+let gazeX = 0, gazeY = 0;
+let isBlinking    = false;
+let isSpeaking    = false;      // true while TTS audio is playing
+let holdSeconds   = 6;          // comes from /config
+
+// ════════════════════════════════════════════════════════════════════════
+//  GEOMETRY
+// ════════════════════════════════════════════════════════════════════════
+function getGeo() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const R  = Math.min(vw * 0.155, vh * 0.32);
+  const sp = R * 2.55;
+  const cx = vw / 2, cy = vh * 0.46;
+  return { R, lcx: cx - sp/2, rcx: cx + sp/2, cy };
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  EYE RENDERING  (unchanged from v1)
+// ════════════════════════════════════════════════════════════════════════
+function renderEye(p, ecx, ecy, R, cfg, gx, gy) {
+  const { top, bot, pupilScale, browAngle, browY, browScale } = cfg;
+  const irisR  = R * 0.62;
+  const pupilR = irisR * 0.52 * pupilScale;
+  const hlR    = pupilR * 0.35;
+  const diam   = R * 2;
+  const topH   = diam * top;
+  const botH   = diam * bot;
+
+  const isHappy = ((currentExpr === 'happy' || currentExpr === 'love') && !isBlinking);
+  const pupilOY = isHappy ? -0.16 : 0;
+  const px = ecx + gx * R;
+  const py = ecy + (pupilOY + gy) * R;
+
+  sc(p+'-sclera',     ecx, ecy, R);
+  sc(p+'-iris',       px,  py,  irisR);
+  sc(p+'-iris-inner', px,  py,  irisR * 0.72);
+  sc(p+'-pupil',      px,  py,  pupilR);
+  sc(p+'-highlight1', px - pupilR*0.3,  py - pupilR*0.35, hlR);
+  sc(p+'-highlight2', px + pupilR*0.4,  py + pupilR*0.3,  hlR * 0.4);
+  sc(p+'-border',     ecx, ecy, R);
+
+  const lt = document.getElementById(p+'-lid-top');
+  lt.setAttribute('x', ecx - R);
+  lt.setAttribute('y', ecy - R);
+  lt.setAttribute('width',  diam);
+  lt.setAttribute('height', Math.max(0, topH));
+  lt.setAttribute('rx', top > 0.5 ? R : R * 0.3);
+
+  const lb = document.getElementById(p+'-lid-bot');
+  lb.setAttribute('x', ecx - R);
+  lb.setAttribute('y', ecy + R - Math.max(0, botH));
+  lb.setAttribute('width',  diam);
+  lb.setAttribute('height', Math.max(0, botH));
+  lb.setAttribute('rx', isHappy ? R * 0.85 : (bot > 0.3 ? R*0.5 : R*0.15));
+
+  const browW  = R * 1.4 * browScale;
+  const browH  = R * 0.14;
+  const browCY = ecy + browY * R;
+  const brow   = document.getElementById(p+'-brow');
+  brow.setAttribute('x', ecx - browW/2);
+  brow.setAttribute('y', browCY - browH/2);
+  brow.setAttribute('width',  browW);
+  brow.setAttribute('height', browH);
+  brow.setAttribute('rx', browH/2);
+  brow.style.transform       = `rotate(${browAngle}deg)`;
+  brow.style.transformOrigin = `${ecx}px ${browCY}px`;
+}
+
+function sc(id, cx, cy, r) {
+  const el = document.getElementById(id);
+  if (el) { el.setAttribute('cx',cx); el.setAttribute('cy',cy); el.setAttribute('r',r); }
+}
+
+function render(key, gx, gy) {
+  const expr = expressions[key] || expressions.idle;
+  const { R, lcx, rcx, cy } = getGeo();
+
+  let lgx = gx, lgy = gy, rgx = gx, rgy = gy;
+  if (key === 'love') {
+    lgx =  0.22; rgx = -0.22;
+  } else if (expr.gazeX !== undefined) {
+    lgx = rgx = expr.gazeX;
+    lgy = rgy = expr.gazeY || 0;
+  }
+
+  renderEye('l', lcx, cy, R, expr.l, lgx, lgy);
+  renderEye('r', rcx, cy, R, expr.r, rgx, rgy);
+
+  const nd = document.getElementById('nose-dot');
+  nd.setAttribute('cx', (lcx+rcx)/2);
+  nd.setAttribute('cy', cy + R*0.15);
+  nd.setAttribute('r',  R*0.04);
+
+  ['amb-l','amb-r'].forEach((id,i) => {
+    const el = document.getElementById(id);
+    const cx = i === 0 ? lcx : rcx;
+    el.setAttribute('cx', cx); el.setAttribute('cy', cy);
+    el.setAttribute('rx', R*2.5); el.setAttribute('ry', R*1.8);
+  });
+}
+
+function setTr(ms) {
+  const t = `all ${ms}ms cubic-bezier(0.4,0,0.2,1)`;
+  ['l-lid-top','l-lid-bot','r-lid-top','r-lid-bot',
+   'l-iris','r-iris','l-pupil','r-pupil','l-brow','r-brow']
+  .forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.transition = t;
+  });
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  EXPRESSION CONTROL
+// ════════════════════════════════════════════════════════════════════════
+function setExpression(key) {
+  if (!expressions[key]) return;
+  currentExpr = key;
+  const expr  = expressions[key];
+  setTr(expr.dur);
+  render(key, gazeX, gazeY);
+  updateButtons();
+  scheduleBlink();
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  SPEAKING EYE ANIMATION
+//  While TTS audio plays: eyes do a gentle "talking" look —
+//  slight vertical pupil movement in rhythm, like the eyes are alive
+// ════════════════════════════════════════════════════════════════════════
+let talkInterval = null;
+let talkPhase    = 0;
+
+function startTalkingAnimation(expr) {
+  if (talkInterval) clearInterval(talkInterval);
+  isSpeaking = true;
+
+  // Save pre-speak brow position — we'll pulse it slightly
+  talkPhase = 0;
+  talkInterval = setInterval(() => {
+    talkPhase += 0.4;
+    // Subtle pupil bob: ±0.04 vertical
+    const yOffset = Math.sin(talkPhase) * 0.04;
+    setTr(120);
+    render(expr, gazeX, gazeX < 0 ? 0 : gazeY + yOffset);
+  }, 130);
+}
+
+function stopTalkingAnimation() {
+  if (talkInterval) { clearInterval(talkInterval); talkInterval = null; }
+  isSpeaking = false;
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  BLINK
+// ════════════════════════════════════════════════════════════════════════
+function scheduleBlink() {
+  if (blinkTimer) clearTimeout(blinkTimer);
+  const expr = expressions[currentExpr];
+  if (!expr || !expr.blink) return;
+  const delay = expr.blink + (Math.random()-0.5)*1500;
+  blinkTimer = setTimeout(doBlink, delay);
+}
+
+function doBlink() {
+  if (isBlinking) return;
+  isBlinking = true;
+  setTr(100);
+  const { R, lcx, rcx, cy } = getGeo();
+  const bc = { top:0.95, bot:0.05, pupilScale:1, browAngle:0, browY:-1, browScale:1 };
+  renderEye('l', lcx, cy, R, bc, 0, 0);
+  renderEye('r', rcx, cy, R, bc, 0, 0);
+  setTimeout(() => {
+    setTr(expressions[currentExpr].dur || 400);
+    render(currentExpr, gazeX, gazeY);
+    isBlinking = false;
+    scheduleBlink();
+  }, 180);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  IDLE GAZE WANDER
+// ════════════════════════════════════════════════════════════════════════
+function startWander() {
+  if (wanderTimer) clearInterval(wanderTimer);
+  wanderTimer = setInterval(() => {
+    if (isSpeaking) return;  // don't wander while talking
+    const expr = expressions[currentExpr];
+    if (expr && (expr.gazeX !== undefined || currentExpr === 'love')) return;
+    if (currentExpr !== 'idle') { gazeX = 0; gazeY = 0; return; }
+    gazeX = (Math.random()-0.5) * 0.18;
+    gazeY = (Math.random()-0.5) * 0.10;
+    setTr(600);
+    render(currentExpr, gazeX, gazeY);
+  }, 3000 + Math.random()*1500);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  UI HELPERS
+// ════════════════════════════════════════════════════════════════════════
+const micBtn        = document.getElementById('mic-btn');
+const statusBar     = document.getElementById('status-bar');
+const transcriptBox = document.getElementById('transcript-box');
+const connError     = document.getElementById('conn-error');
+
+function setStatus(text)  { statusBar.textContent = text; statusBar.classList.remove('hidden'); }
+function showTranscript(userText, emotion, replyText) {
+  transcriptBox.style.display = 'block';
+  transcriptBox.innerHTML =
+    `<span style="opacity:0.6">"${userText}"</span>` +
+    (emotion  ? `<br><span style="color:rgba(0,200,255,0.55);font-size:10px;letter-spacing:0.15em">→ ${emotion.toUpperCase()}</span>` : '') +
+    (replyText ? `<br><span style="color:rgba(200,230,200,0.75);font-size:11px;margin-top:4px;display:block">${replyText}</span>` : '');
+  clearTimeout(transcriptBox._t);
+  // Keep visible while speaking, then 3 more seconds
+  transcriptBox._t = setTimeout(() => { transcriptBox.style.display = 'none'; }, 8000);
+}
+
+function setMicState(state) {
+  micBtn.className = state === 'idle' ? '' : state;
+  const svg = micBtn.querySelector('svg');
+  const colours = {
+    listening: 'rgba(255,80,100,0.9)',
+    thinking:  'rgba(255,180,0,0.85)',
+    speaking:  'rgba(0,255,160,0.85)',
+    idle:      'rgba(0,200,255,0.85)',
+  };
+  svg.setAttribute('stroke', colours[state] || colours.idle);
+}
+
+function showConnError(msg) {
+  connError.textContent = msg;
+  connError.style.display = 'block';
+  setTimeout(() => { connError.style.display = 'none'; }, 6000);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  TTS — Web Speech Synthesis (built into every browser, no install)
+//
+//  Works on Windows/Mac/Linux out of the box.
+//  On the Pi we'll swap this for piper later — the backend reply text
+//  is already returned, so swapping is just changing where audio comes from.
+// ════════════════════════════════════════════════════════════════════════
+const synth = window.speechSynthesis;
+let synthVoice = null;
+
+// Pick the best available English voice once voices load
+function initVoice() {
+  const voices = synth.getVoices();
+  if (!voices.length) return;
+  // Preference order: Microsoft (Windows), Google (Chrome), any en-US
+  synthVoice =
+    voices.find(v => v.name.includes('Microsoft') && v.lang.startsWith('en')) ||
+    voices.find(v => v.name.includes('Google')    && v.lang.startsWith('en')) ||
+    voices.find(v => v.lang === 'en-US') ||
+    voices.find(v => v.lang.startsWith('en')) ||
+    voices[0];
+}
+// Voices load async in Chrome — need both calls
+initVoice();
+if (synth.onvoiceschanged !== undefined) synth.onvoiceschanged = initVoice;
+
+function stopSpeaking() {
+  synth.cancel();
+  stopTalkingAnimation();
+  setMicState('idle');
+  isSpeaking = false;
+}
+
+async function speakText(text, emotionKey) {
+  if (!text || !synth) return;
+
+  // Cancel anything currently playing
+  synth.cancel();
+
+  return new Promise((resolve) => {
+    const utt = new SpeechSynthesisUtterance(text);
+
+    // Apply voice and tune delivery per emotion
+    if (synthVoice) utt.voice = synthVoice;
+    utt.lang = 'en-US';
+
+    // Adjust rate/pitch to match emotion — subtle but noticeable
+    const tones = {
+      happy:       { rate: 1.15, pitch: 1.2  },
+      excited:     { rate: 1.25, pitch: 1.3  },
+      sad:         { rate: 0.88, pitch: 0.85 },
+      angry:       { rate: 1.1,  pitch: 0.8  },
+      sleepy:      { rate: 0.80, pitch: 0.78 },
+      exhausted:   { rate: 0.82, pitch: 0.75 },
+      surprised:   { rate: 1.2,  pitch: 1.4  },
+      curious:     { rate: 1.05, pitch: 1.1  },
+      embarrassed: { rate: 0.92, pitch: 0.95 },
+      confused:    { rate: 0.95, pitch: 1.05 },
+      love:        { rate: 0.95, pitch: 1.15 },
+      dead:        { rate: 0.70, pitch: 0.65 },
+      idle:        { rate: 1.0,  pitch: 1.0  },
+    };
+    const tone = tones[emotionKey] || tones.idle;
+    utt.rate  = tone.rate;
+    utt.pitch = tone.pitch;
+
+    utt.onstart = () => {
+      isSpeaking = true;
+      setMicState('speaking');
+      startTalkingAnimation(emotionKey);
+    };
+
+    utt.onend = () => {
+      stopTalkingAnimation();
+      setMicState('idle');
+      isSpeaking = false;
+      resolve();
+    };
+
+    utt.onerror = () => {
+      stopTalkingAnimation();
+      setMicState('idle');
+      isSpeaking = false;
+      resolve();
+    };
+
+    synth.speak(utt);
+  });
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  SPEECH RECOGNITION
+// ════════════════════════════════════════════════════════════════════════
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null;
+let isListening = false;
+
+if (SpeechRecognition) {
+  recognition = new SpeechRecognition();
+  recognition.lang = 'en-US';
+  recognition.continuous     = false;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+
+  recognition.onstart = () => {
+    isListening = true;
+    setMicState('listening');
+    setStatus('listening...');
+    transcriptBox.style.display = 'none';
+  };
+
+  recognition.onresult = (event) => {
+    const result = event.results[event.results.length - 1];
+    const transcript = result[0].transcript.trim();
+    if (result.isFinal) {
+      setMicState('thinking');
+      setStatus('thinking...');
+      showTranscript(transcript, null, null);
+      handleTranscript(transcript);
+    } else {
+      transcriptBox.style.display = 'block';
+      transcriptBox.textContent = `"${transcript}"`;
+    }
+  };
+
+  recognition.onerror = (event) => {
+    isListening = false;
+    setMicState('idle');
+    const msgs = {
+      'no-speech':   'no speech detected',
+      'not-allowed': 'microphone access denied',
+      'network':     'network error during transcription',
+    };
+    setStatus(msgs[event.error] || 'speech error: ' + event.error);
+  };
+
+  recognition.onend = () => { isListening = false; };
+
+} else {
+  micBtn.style.opacity = '0.35';
+  micBtn.style.cursor  = 'not-allowed';
+  micBtn.title = 'Speech recognition not supported — use Chrome or Edge';
+}
+
+micBtn.addEventListener('click', () => {
+  if (isSpeaking) {
+    // Tap during speech = stop speaking
+    stopSpeaking();
+    return;
+  }
+  if (!recognition) return;
+  if (isListening) { recognition.stop(); return; }
+  try { recognition.start(); } catch(e) {}
+});
+
+// ════════════════════════════════════════════════════════════════════════
+//  CORE: send transcript to backend, animate response
+// ════════════════════════════════════════════════════════════════════════
+async function handleTranscript(transcript) {
+  try {
+    const res = await fetch(`${BACKEND}/interact`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ transcript }),
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+
+    const { emotion, reply, audio_url, hold_seconds } = await res.json();
+
+    // 1. Animate eyes immediately
+    setExpression(emotion);
+    showTranscript(transcript, emotion, reply);
+    setStatus('');
+
+    // 2. Speak the reply using browser TTS (emotion-tuned rate/pitch)
+    await speakText(reply, emotion);
+
+    // 3. Hold expression, then return to idle
+    clearTimeout(window._idleReturn);
+    window._idleReturn = setTimeout(() => {
+      setExpression('idle');
+      setStatus('tap mic to speak');
+    }, (hold_seconds || holdSeconds) * 1000);
+
+  } catch (err) {
+    console.error('[backend]', err);
+    setMicState('idle');
+    setStatus('backend error — is the Pi running?');
+    showConnError(`Backend error: ${err.message}`);
+    showTranscript(transcript, null, null);
+  }
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  DEBUG BUTTONS
+// ════════════════════════════════════════════════════════════════════════
+function buildButtons() {
+  const panel = document.getElementById('btn-panel');
+  Object.keys(expressions).forEach(key => {
+    const btn = document.createElement('button');
+    btn.className = 'expr-btn' + (key === currentExpr ? ' active' : '');
+    btn.id = 'btn-' + key;
+    btn.textContent = key;
+    btn.onclick = () => setExpression(key);
+    panel.appendChild(btn);
+  });
+}
+function updateButtons() {
+  document.querySelectorAll('.expr-btn').forEach(b => b.classList.remove('active'));
+  const ab = document.getElementById('btn-' + currentExpr);
+  if (ab) ab.classList.add('active');
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  BOOT
+// ════════════════════════════════════════════════════════════════════════
+window.addEventListener('resize', () => render(currentExpr, gazeX, gazeY));
+
+async function boot() {
+  buildButtons();
+  setTr(0);
+  render('idle', 0, 0);
+  scheduleBlink();
+  startWander();
+
+  // Fetch backend config
+  try {
+    const res = await fetch(`${BACKEND}/config`);
+    if (res.ok) {
+      const cfg = await res.json();
+      holdSeconds = cfg.hold_seconds || 6;
+      setStatus(`${cfg.llm_provider} · ${cfg.llm_model} · tap mic`);
+    }
+  } catch {
+    setStatus('tap mic to speak');
+    showConnError('Cannot reach backend at ' + BACKEND + ' — is it running?');
+  }
+}
+
+boot();
+</script>
+</body>
+</html>
